@@ -5,6 +5,7 @@ use Monolog\Logger;
 use datafast\payment\model\Constants;
 use datafast\payment\PaymentService;
 use datafast\payment\datafast\payment\Config;
+use datafast\payment\datafast\payment\model\Message;
 use datafast\payment\model\DatafastPaymentLink;
 
 /**
@@ -118,17 +119,36 @@ class datafastPaylinkresultModuleFrontController extends ModuleFrontController
 
             // Rechazado o reversado.
             $this->recordTransaction(0, 'PAYLINK', false, $objResponse);
-            $this->failWith($extended ?: 'El pago no fue aprobado.');
+            $friendlyMsg = $refunded
+                ? $extended
+                : Message::getClientMessageDescription((string) $resultCode, (string) $extended);
+            $retryLinkUrl = $this->context->link->getModuleLink('datafast', 'paylink', ['t' => $token], true);
+            $this->failWith($friendlyMsg ?: 'El pago no fue aprobado.', (string) $resultCode, $retryLinkUrl, (string) $extended);
         } catch (\Throwable $e) {
             $this->safeLog('error', 'Error crítico en paylinkresult: ' . $e->getMessage(), $e->getTrace());
-            $this->failWith('Ocurrió un error inesperado al procesar su pago. Por favor intente nuevamente.');
+            $retryLinkUrl = $token !== '' ? $this->context->link->getModuleLink('datafast', 'paylink', ['t' => $token], true) : '';
+            $this->failWith('Ocurrió un error inesperado al procesar su pago. Por favor, intente nuevamente.', '', $retryLinkUrl);
         }
     }
 
-    private function failWith(string $message): void
+    private function failWith(string $message, string $code = '', string $retryUrl = '', string $bankDetail = ''): void
     {
-        Context::getContext()->cookie->errorMessage = $message;
-        Tools::redirect(Context::getContext()->link->getModuleLink('datafast', 'error', []));
+        try {
+            $cookie = Context::getContext()->cookie;
+            if ($cookie) {
+                $cookie->errorMessage = $message;
+                $cookie->errorCode = $code;
+                $cookie->errorBankDetail = $bankDetail;
+                if ($retryUrl !== '') {
+                    $cookie->errorRetryUrl = $retryUrl;
+                }
+                $cookie->write();
+            }
+        } catch (\Throwable $e) {
+            // Respaldo por parámetro code en URL
+        }
+        $params = $code !== '' ? ['code' => $code] : [];
+        Tools::redirect(Context::getContext()->link->getModuleLink('datafast', 'error', $params, true));
     }
 
     private function redirectAlreadyPaid(array $link): void
@@ -184,7 +204,11 @@ class datafastPaylinkresultModuleFrontController extends ModuleFrontController
         $this->context->customer = $customer;
         $this->context->cookie->id_customer = (int) $customer->id;
 
-        $idCountry = (int) Country::getByIso('EC');
+        $payerCountryIso = strtoupper(substr(trim((string) ($link['payer_country'] ?? 'EC')), 0, 2)) ?: 'EC';
+        $idCountry = (int) Country::getByIso($payerCountryIso);
+        if ($idCountry <= 0) {
+            $idCountry = (int) Country::getByIso('EC');
+        }
         if ($idCountry <= 0) {
             $idCountry = (int) Configuration::get('PS_COUNTRY_DEFAULT');
         }
@@ -195,7 +219,7 @@ class datafastPaylinkresultModuleFrontController extends ModuleFrontController
         $address->lastname = $lastName;
         $address->firstname = $firstName;
         $address->address1 = ($link['reference'] !== '' && $link['reference'] !== null) ? $link['reference'] : 'Punto de venta';
-        $address->city = 'N/A';
+        $address->city = (!empty($link['payer_city'])) ? (string) $link['payer_city'] : 'N/A';
         $address->phone = ($link['payer_phone'] !== '' && $link['payer_phone'] !== null) ? $link['payer_phone'] : '0000000000';
         $address->vat_number = $link['payer_dni'];
         $address->add();
@@ -299,6 +323,28 @@ class datafastPaylinkresultModuleFrontController extends ModuleFrontController
         $this->setTemplate('module:datafast/views/templates/front/paylinkSuccess.tpl');
     }
 
+    public function display()
+    {
+        try {
+            return parent::display();
+        } catch (\Throwable $e) {
+            $this->safeLog('error', 'Fallo Smarty en paylinkresult::display: ' . $e->getMessage());
+            if (!headers_sent()) {
+                http_response_code(200);
+                header('Content-Type: text/html; charset=utf-8');
+            }
+            $amt = htmlspecialchars((string) ($this->context->smarty->getTemplateVars('amount') ?: ''), ENT_QUOTES, 'UTF-8');
+            $auth = htmlspecialchars((string) ($this->context->smarty->getTemplateVars('auth_code') ?: ''), ENT_QUOTES, 'UTF-8');
+            echo '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Comprobante de pago</title></head>'
+                . '<body style="font-family:sans-serif;background:#f8fafc;padding:24px;"><div style="max-width:600px;margin:30px auto;background:#fff;padding:24px;border-radius:10px;border:1px solid #cbd5e1;">'
+                . '<h3 style="color:#15803d;">¡Pago aprobado!</h3><p>Su pago se procesó correctamente.</p>'
+                . ($amt !== '' ? '<p><strong>Monto:</strong> $' . $amt . ' USD</p>' : '')
+                . ($auth !== '' ? '<p><strong>Autorización:</strong> ' . $auth . '</p>' : '')
+                . '</div></body></html>';
+            exit;
+        }
+    }
+
     private function validateTransaction(string $resultCode): bool
     {
         $testMode = Configuration::get('DATAFAST_DEV', null);
@@ -382,11 +428,11 @@ class datafastPaylinkresultModuleFrontController extends ModuleFrontController
                     \'' . pSQL((string) $shopper_tid) . '\',
                     \'' . pSQL($timestamp) . '\',
                     \'' . pSQL($response_json) . '\',
-                    \'' . pSQL($status) . '\',
+                    ' . (int) $status . ',
                     \'' . date('Y-m-d H:i:s') . '\'
                 )';
             Db::getInstance()->execute($query);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->safeLog('error', 'Error al guardar transacción (paylink): ' . $e->getMessage());
         }
     }

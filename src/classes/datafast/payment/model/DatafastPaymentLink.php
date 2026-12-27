@@ -23,6 +23,47 @@ class DatafastPaymentLink
 
     const DEFAULT_EXPIRY_DAYS = 7;
 
+    private static bool $schemaChecked = false;
+
+    /**
+     * Garantiza de forma idempotente las columnas internacionales del pagador
+     * (`payer_country`, `payer_doc_type`, `payer_city`) en instalaciones existentes.
+     */
+    public static function ensureSchemaColumns(): void
+    {
+        if (self::$schemaChecked || !class_exists('\Db')) {
+            return;
+        }
+        self::$schemaChecked = true;
+
+        try {
+            $db = \Db::getInstance();
+            $table = _DB_PREFIX_ . 'datafast_paymentlinks';
+            $colsRes = $db->executeS('SHOW COLUMNS FROM `' . pSQL($table) . '`');
+            if (!is_array($colsRes) || empty($colsRes)) {
+                return;
+            }
+            $existing = [];
+            foreach ($colsRes as $col) {
+                if (!empty($col['Field'])) {
+                    $existing[strtolower((string) $col['Field'])] = true;
+                }
+            }
+            $additions = [
+                'payer_country' => 'VARCHAR(2) DEFAULT \'EC\'',
+                'payer_doc_type' => 'VARCHAR(16) DEFAULT \'IDCARD\'',
+                'payer_city' => 'VARCHAR(64) DEFAULT NULL',
+            ];
+            foreach ($additions as $colName => $def) {
+                if (!isset($existing[$colName])) {
+                    $db->execute('ALTER TABLE `' . pSQL($table) . '` ADD COLUMN `' . pSQL($colName) . '` ' . $def);
+                }
+            }
+        } catch (\Throwable $e) {
+            // Ignorar silenciosamente si la tabla aún no fue creada
+        }
+    }
+
     /**
      * Crea un link de pago y retorna el token generado (64 hex / 256 bits).
      *
@@ -32,6 +73,7 @@ class DatafastPaymentLink
      */
     public static function createLink(array $data): string
     {
+        self::ensureSchemaColumns();
         $token = bin2hex(random_bytes(32));
         $now = date('Y-m-d H:i:s');
 
@@ -43,10 +85,14 @@ class DatafastPaymentLink
             ? $data['expires_at']
             : date('Y-m-d H:i:s', strtotime('+' . $expiryDays . ' days'));
 
+        $payerCountry = strtoupper(substr(trim((string) ($data['payer_country'] ?? 'EC')), 0, 2)) ?: 'EC';
+        $payerDocType = strtoupper(substr(trim((string) ($data['payer_doc_type'] ?? ($payerCountry === 'EC' ? 'IDCARD' : 'PASSPORT'))), 0, 16));
+
         $sql = 'INSERT INTO `' . _DB_PREFIX_ . 'datafast_paymentlinks`
             (`token`, `reference`, `description`, `amount`, `amount_iva0`,
              `amount_ivaimp`, `amount_iva`, `currency`, `link_type`,
              `product_refs`, `payer_name`, `payer_email`, `payer_dni`, `payer_phone`,
+             `payer_country`, `payer_doc_type`, `payer_city`,
              `status`, `expires_at`, `created_at`, `updated_at`)
             VALUES (
                 \'' . pSQL($token) . '\',
@@ -63,6 +109,9 @@ class DatafastPaymentLink
                 ' . (!empty($data['payer_email']) ? '\'' . pSQL($data['payer_email']) . '\'' : 'NULL') . ',
                 ' . (!empty($data['payer_dni']) ? '\'' . pSQL($data['payer_dni']) . '\'' : 'NULL') . ',
                 ' . (!empty($data['payer_phone']) ? '\'' . pSQL($data['payer_phone']) . '\'' : 'NULL') . ',
+                \'' . pSQL($payerCountry) . '\',
+                \'' . pSQL($payerDocType) . '\',
+                ' . (!empty($data['payer_city']) ? '\'' . pSQL($data['payer_city']) . '\'' : 'NULL') . ',
                 \'' . self::STATUS_PENDING . '\',
                 \'' . pSQL($expiresAt) . '\',
                 \'' . pSQL($now) . '\',
@@ -112,11 +161,19 @@ class DatafastPaymentLink
      */
     public static function savePayer(string $token, array $payer): void
     {
+        self::ensureSchemaColumns();
+        $country = strtoupper(substr(trim((string) ($payer['country'] ?? 'EC')), 0, 2)) ?: 'EC';
+        $docType = strtoupper(substr(trim((string) ($payer['doc_type'] ?? ($country === 'EC' ? 'IDCARD' : 'PASSPORT'))), 0, 16));
+        $city = trim((string) ($payer['city'] ?? ''));
+
         $sql = 'UPDATE `' . _DB_PREFIX_ . 'datafast_paymentlinks` SET
                 `payer_name` = \'' . pSQL($payer['name'] ?? '') . '\',
                 `payer_email` = \'' . pSQL($payer['email'] ?? '') . '\',
                 `payer_dni` = \'' . pSQL($payer['dni'] ?? '') . '\',
                 `payer_phone` = \'' . pSQL($payer['phone'] ?? '') . '\',
+                `payer_country` = \'' . pSQL($country) . '\',
+                `payer_doc_type` = \'' . pSQL($docType) . '\',
+                `payer_city` = ' . ($city !== '' ? '\'' . pSQL($city) . '\'' : 'NULL') . ',
                 `updated_at` = \'' . date('Y-m-d H:i:s') . '\'
                 WHERE `token` = \'' . pSQL($token) . '\'';
         \Db::getInstance()->execute($sql);

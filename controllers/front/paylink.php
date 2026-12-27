@@ -1,5 +1,6 @@
 <?php
 
+use datafast\payment\PayerNormalizer;
 use datafast\payment\PaymentService;
 use datafast\payment\datafast\payment\Config;
 use datafast\payment\datafast\payment\model\Payment;
@@ -11,7 +12,8 @@ use datafast\payment\model\DatafastPaymentLink;
 
 /**
  * Página pública de pago por link (sin login / sin registro del cliente).
- * Muestra un formulario mínimo del pagador y luego el widget COPYandPAY.
+ * Soporta tarjetas nacionales (Ecuador) e internacionales (Colombia, EE. UU., etc.)
+ * y muestra el widget seguro COPYandPAY de Datafast.
  */
 class datafastPaylinkModuleFrontController extends ModuleFrontController
 {
@@ -22,35 +24,46 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
     {
         parent::initContent();
 
-        // Los temas classic de PS8/PS9 definen la función Smarty {renderLogo} en
-        // _partials/helpers.tpl y _partials/header.tpl la llama. Las páginas del
-        // módulo no pasan por el layout del tema (que carga helpers antes), así que
-        // se incluye aquí cuando el tema lo provee.
         $this->context->smarty->assign(
             'datafast_theme_has_helpers',
             is_file(_PS_THEME_DIR_ . 'templates/_partials/helpers.tpl')
         );
+
+        DatafastPaymentLink::ensureSchemaColumns();
 
         $token = trim((string) Tools::getValue('t'));
         $link = DatafastPaymentLink::getByToken($token);
 
         if (!$link) {
             $this->renderMessage('Este link de pago no es válido o no existe.');
+
             return;
         }
         if ($link['status'] === DatafastPaymentLink::STATUS_PAID) {
             $this->renderMessage('Este link de pago ya fue pagado. ¡Gracias por su compra!');
+
             return;
         }
         if ($link['status'] === DatafastPaymentLink::STATUS_CANCELLED) {
             $this->renderMessage('Este link de pago fue cancelado por el comercio.');
+
             return;
         }
         if (DatafastPaymentLink::isExpired($link)) {
             DatafastPaymentLink::markStatus($token, DatafastPaymentLink::STATUS_EXPIRED);
             $this->renderMessage('Este link de pago expiró. Solicite uno nuevo al comercio.');
+
             return;
         }
+
+        $initialCountry = PayerNormalizer::normalizeCountryIso(
+            (string) Tools::getValue('payer_country', $link['payer_country'] ?? 'EC'),
+            'EC'
+        );
+        $initialDocType = strtoupper((string) Tools::getValue(
+            'payer_doc_type',
+            $link['payer_doc_type'] ?? ($initialCountry === 'EC' ? 'IDCARD' : 'PASSPORT')
+        ));
 
         $this->context->smarty->assign([
             'paylink_state' => 'form',
@@ -61,35 +74,77 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
             'paylink_form_action' => $this->context->link->getModuleLink('datafast', 'paylink', ['t' => $token], true),
             'shop_name' => $this->context->shop->name,
             'paylink_error' => '',
+            'issuing_countries' => PayerNormalizer::getCardIssuingCountries((int) $this->context->language->id),
             'payer_name' => Tools::getValue('payer_name', $link['payer_name']),
             'payer_email' => Tools::getValue('payer_email', $link['payer_email']),
+            'payer_country' => $initialCountry,
+            'payer_doc_type' => $initialDocType,
             'payer_dni' => Tools::getValue('payer_dni', $link['payer_dni']),
             'payer_phone' => Tools::getValue('payer_phone', $link['payer_phone']),
+            'payer_city' => Tools::getValue('payer_city', $link['payer_city'] ?? ''),
         ]);
 
         if (Tools::isSubmit('submitDatafastPayer')) {
-            $payer = [
+            $rawPayer = [
                 'name' => trim((string) Tools::getValue('payer_name')),
                 'email' => trim((string) Tools::getValue('payer_email')),
+                'country' => PayerNormalizer::normalizeCountryIso((string) Tools::getValue('payer_country', 'EC')),
+                'doc_type' => trim((string) Tools::getValue('payer_doc_type', 'AUTO')),
                 'dni' => trim((string) Tools::getValue('payer_dni')),
                 'phone' => trim((string) Tools::getValue('payer_phone')),
+                'city' => trim((string) Tools::getValue('payer_city')),
             ];
-            $error = $this->validatePayer($payer);
-            if ($error !== '') {
-                $this->context->smarty->assign('paylink_error', $error);
+
+            $validation = PayerNormalizer::validatePayerPayload([
+                'full_name' => $rawPayer['name'],
+                'email' => $rawPayer['email'],
+                'billing_country' => $rawPayer['country'],
+                'doc_type' => $rawPayer['doc_type'],
+                'doc_id' => $rawPayer['dni'],
+                'phone' => $rawPayer['phone'],
+                'billing_city' => $rawPayer['city'] !== '' ? $rawPayer['city'] : ($rawPayer['country'] === 'EC' ? 'Quito' : ''),
+            ]);
+
+            if (!$validation['valid']) {
+                $this->context->smarty->assign('paylink_error', $validation['first_error']);
             } else {
-                DatafastPaymentLink::savePayer($token, $payer);
-                $checkoutId = $this->buildCheckout($link, $payer);
+                $norm = $validation['data'];
+                $rawPayer['doc_type'] = $norm['doc_type'];
+                $rawPayer['dni'] = $norm['doc_raw'];
+                DatafastPaymentLink::savePayer($token, $rawPayer);
+
+                $checkoutId = $this->buildCheckout($link, $norm);
                 if (empty($checkoutId)) {
-                    $this->context->smarty->assign('paylink_error', 'No se pudo iniciar el pago. Por favor intente nuevamente en unos minutos.');
+                    $this->context->smarty->assign(
+                        'paylink_error',
+                        'No se pudo iniciar la sesión segura de pago con Datafast. Por favor, verifique sus datos e intente nuevamente.'
+                    );
                 } else {
                     DatafastPaymentLink::saveCheckoutId($token, $checkoutId);
-                    $this->assignWidget($link, $token, $checkoutId);
+                    $this->assignWidget($link, $token, $checkoutId, $norm);
                 }
             }
         }
 
         $this->setTemplate('module:datafast/views/templates/front/paylink.tpl');
+    }
+
+    public function display()
+    {
+        try {
+            return parent::display();
+        } catch (\Throwable $e) {
+            PrestaShopLogger::addLog('[Datafast] Fallo Smarty en paylink::display: ' . $e->getMessage(), 3);
+            if (!headers_sent()) {
+                http_response_code(200);
+                header('Content-Type: text/html; charset=utf-8');
+            }
+            $msg = htmlspecialchars((string) ($this->context->smarty->getTemplateVars('paylink_message') ?: 'Enlace de pago temporalmente no disponible. Por favor, recargue la página.'), ENT_QUOTES, 'UTF-8');
+            echo '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pago en línea</title></head>'
+                . '<body style="font-family:sans-serif;background:#f8fafc;padding:24px;"><div style="max-width:600px;margin:30px auto;background:#fff;padding:24px;border-radius:10px;border:1px solid #cbd5e1;">'
+                . '<h3>Pago en línea — Datafast</h3><p>' . $msg . '</p></div></body></html>';
+            exit;
+        }
     }
 
     private function renderMessage(string $message): void
@@ -102,32 +157,14 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
         $this->setTemplate('module:datafast/views/templates/front/paylink.tpl');
     }
 
-    private function validatePayer(array $payer): string
-    {
-        if (mb_strlen($payer['name']) < 3) {
-            return 'Por favor, ingresa el nombre del titular tal como se muestra en la tarjeta.';
-        }
-        if (!Validate::isEmail($payer['email'])) {
-            return 'Por favor, ingresa un correo electrónico válido registrado en tu banco.';
-        }
-        $dni = preg_replace('/\D/', '', $payer['dni']);
-        if (strlen($dni) < 10) {
-            return 'Por favor, ingresa la cédula o RUC del titular de la tarjeta (mínimo 10 dígitos).';
-        }
-        if (mb_strlen($payer['phone']) < 7) {
-            return 'Por favor, ingresa un número de teléfono celular válido registrado en tu banco.';
-        }
-
-        return '';
-    }
-
     /**
-     * Construye el checkout en Datafast reutilizando PaymentService/Config/modelos,
-     * sin depender de un cliente PrestaShop logueado.
+     * Construye el checkout en Datafast reutilizando PaymentService/Config/PayerNormalizer,
+     * soportando pagadores nacionales e internacionales.
      *
-     * @return string checkoutId o cadena vacía si falla.
+     * @param array<string, mixed> $link
+     * @param array<string, string> $normPayer
      */
-    private function buildCheckout(array $link, array $payer): string
+    private function buildCheckout(array $link, array $normPayer): string
     {
         try {
             $request = (new Config())->getDatafastRequest();
@@ -137,25 +174,28 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
             $amount->setSubtotalIVA((float) $link['amount_ivaimp']);
             $amount->setSubtotalIVA0((float) $link['amount_iva0']);
 
-            $parts = preg_split('/\s+/', trim($payer['name']), 2);
-            $given = $parts[0] ?? 'Cliente';
-            $surname = (isset($parts[1]) && $parts[1] !== '') ? $parts[1] : $given;
-            $reference = ($link['reference'] !== '' && $link['reference'] !== null) ? $link['reference'] : 'Punto de venta';
+            $reference = ($link['reference'] !== '' && $link['reference'] !== null)
+                ? PayerNormalizer::normalizeStreet((string) $link['reference'], 'Punto de venta')
+                : 'Punto de venta';
 
             $customerInfo = new CustomerInfo(
-                $given,
+                $normPayer['given_name'],
                 '',
-                $surname,
-                Tools::getRemoteAddr(),
+                $normPayer['surname'],
+                PayerNormalizer::resolveClientIp(),
                 'PL' . (int) $link['id_paymentlink'],
                 (string) $link['token'],
-                $payer['email'],
-                preg_replace('/\D/', '', $payer['dni']),
-                $payer['phone'],
+                $normPayer['email'],
+                $normPayer['doc_id'],
+                $normPayer['phone'],
                 $reference,
                 'EC',
-                $reference,
-                'EC',
+                $normPayer['billing_street'] !== '' ? $normPayer['billing_street'] : $reference,
+                $normPayer['billing_country'],
+                $normPayer['billing_postcode'],
+                $normPayer['doc_type'],
+                $normPayer['billing_city'],
+                'Quito',
                 '000000'
             );
 
@@ -211,17 +251,22 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
         return $items;
     }
 
-    private function assignWidget(array $link, string $token, string $checkoutId): void
+    /**
+     * @param array<string, mixed> $link
+     * @param array<string, string> $normPayer
+     */
+    private function assignWidget(array $link, string $token, string $checkoutId, array $normPayer): void
     {
         $request = (new Config())->getDatafastRequest();
 
         $style = (Configuration::get('DATAFAST_STYLE') == '1') ? 'card' : 'plain';
         $requirecvv = (Configuration::get('DATAFAST_CVV') == '1') ? 'true' : 'false';
+        $isInternational = ($normPayer['billing_country'] !== 'EC');
 
         $termtypes = [];
-        $defaultTermType = '';
-        $defaultInstallments = '';
-        if (class_exists('DatafastInstallments')) {
+        $defaultTermType = '00';
+        $defaultInstallments = '0';
+        if (!$isInternational && class_exists('DatafastInstallments')) {
             $rows = DatafastInstallments::getsInstallmentsTermTypeConfiguration();
             if ($rows) {
                 $i = 0;
@@ -247,6 +292,9 @@ class datafastPaylinkModuleFrontController extends ModuleFrontController
             'termtypes' => $termtypes,
             'defaultTermType' => $defaultTermType,
             'defaultInstallments' => $defaultInstallments,
+            'is_international' => $isInternational,
+            'payer_country_iso' => $normPayer['billing_country'],
+            'card_holder_suggestion' => $normPayer['card_holder'],
             'removetoken' => '',
         ]);
     }

@@ -12,6 +12,12 @@ table {
 <div class="row">
 		<div class="col-md-12">
 {$messagerefundDatafast nofilter}
+{if !empty($admin_diagnostic)}
+    <div class="alert alert-warning" style="line-height:1.5;">
+        <strong><i class="icon-warning-sign"></i> Diagnóstico Técnico Datafast / MID:</strong><br>
+        {$admin_diagnostic|escape:'html':'UTF-8'}
+    </div>
+{/if}
 </div>
 	<div class="row">
 		<div class="col-md-12">
@@ -85,9 +91,15 @@ table {
 					<td>Interés:</td>
 					<td>{$interest|escape:'html':'UTF-8'}</td>
 				</tr>
+				{if !empty($request_json) && $request_json != '""'}
 				<tr>
-					<td>Trama Completa:</td>
-					<td>{$response_json|escape:'html':'UTF-8'}</td>
+					<td>Datos Enviados (Titular / Envío):</td>
+					<td><pre style="white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto;font-size:11.5px;margin:0;">{$request_json|escape:'html':'UTF-8'}</pre></td>
+				</tr>
+				{/if}
+				<tr>
+					<td>Trama Completa Respuesta:</td>
+					<td><pre style="white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto;font-size:11.5px;margin:0;">{$response_json|escape:'html':'UTF-8'}</pre></td>
 				</tr>
 				</tbody>
 			</table>

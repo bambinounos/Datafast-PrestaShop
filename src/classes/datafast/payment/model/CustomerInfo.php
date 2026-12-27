@@ -1,13 +1,11 @@
 <?php
 
-
 namespace datafast\payment\model;
-
 
 class CustomerInfo
 {
+    public const identificationDocType = 'IDCARD';
 
-    const identificationDocType = "IDCARD";
     private $givenName;
     private $middleName;
     private $surname;
@@ -16,30 +14,41 @@ class CustomerInfo
     private $merchantTransactionId;
     private $email;
     private $identificationDocId;
+    private $identificationDocType;
     private $phoneNumber;
     private $shippingAddress;
-	private $billingAddress;
+    private $shippingCity;
+    private $shippingPostCode;
+    private $billingAddress;
+    private $billingCity;
     private $country;
-	private $billingCountry;
-	private $billingPostCode;
+    private $billingCountry;
+    private $billingPostCode;
 
     /**
-     * CustomerInfo constructor.
-     * @param $givenName
-     * @param $middleName
-     * @param $surname
-     * @param $ip
-     * @param $merchantCustomerId
-     * @param $merchantTransactionId
-     * @param $email
-     * @param $identificationDocId
-     * @param $phoneNumber
-     * @param $shippingAddress
-	 * @param $billingAddress
-     * @param $country
+     * Mantiene firma retrocompatible en los primeros 14 argumentos y extiende
+     * tipo de documento y ciudades/código postal de envío y facturación.
      */
-    public function __construct($givenName, $middleName, $surname, $ip, $merchantCustomerId, $merchantTransactionId, $email, $identificationDocId, $phoneNumber, $shippingAddress, $country, $billingAddress,$billingCountry,$billingPostCode )
-    {
+    public function __construct(
+        $givenName,
+        $middleName,
+        $surname,
+        $ip,
+        $merchantCustomerId,
+        $merchantTransactionId,
+        $email,
+        $identificationDocId,
+        $phoneNumber,
+        $shippingAddress,
+        $country,
+        $billingAddress,
+        $billingCountry,
+        $billingPostCode,
+        string $identificationDocType = self::identificationDocType,
+        string $billingCity = '',
+        string $shippingCity = '',
+        string $shippingPostCode = '000000'
+    ) {
         $this->givenName = $givenName;
         $this->middleName = $middleName;
         $this->surname = $surname;
@@ -50,239 +59,193 @@ class CustomerInfo
         $this->identificationDocId = $identificationDocId;
         $this->phoneNumber = $phoneNumber;
         $this->shippingAddress = $shippingAddress;
-		$this->billingAddress = $billingAddress;
+        $this->billingAddress = $billingAddress;
         $this->country = $country;
-		$this->billingCountry = $billingCountry;
-		$this->billingPostCode = $billingPostCode;
+        $this->billingCountry = $billingCountry;
+        $this->billingPostCode = $billingPostCode;
+        $this->identificationDocType = $identificationDocType !== '' ? $identificationDocType : self::identificationDocType;
+        $this->billingCity = $billingCity;
+        $this->shippingCity = $shippingCity;
+        $this->shippingPostCode = $shippingPostCode !== '' ? $shippingPostCode : '000000';
     }
 
-
-    /**
-     * @return mixed
-     */
     public function getGivenName()
     {
         return $this->givenName;
     }
 
-    /**
-     * @param mixed $givenName
-     */
     public function setGivenName($givenName): void
     {
         $this->givenName = $givenName;
     }
 
-    /**
-     * @return mixed
-     */
     public function getMiddleName()
     {
         return $this->middleName;
     }
 
-    /**
-     * @param mixed $middleName
-     */
     public function setMiddleName($middleName): void
     {
         $this->middleName = $middleName;
     }
 
-    /**
-     * @return mixed
-     */
     public function getSurname()
     {
         return $this->surname;
     }
 
-    /**
-     * @param mixed $surname
-     */
     public function setSurname($surname): void
     {
         $this->surname = $surname;
     }
 
-    /**
-     * @return mixed
-     */
     public function getIp()
     {
         return $this->ip;
     }
 
-    /**
-     * @param mixed $ip
-     */
     public function setIp($ip): void
     {
         $this->ip = $ip;
     }
 
-    /**
-     * @return mixed
-     */
     public function getMerchantCustomerId()
     {
         return $this->merchantCustomerId;
     }
 
-    /**
-     * @param mixed $merchantCustomerId
-     */
     public function setMerchantCustomerId($merchantCustomerId): void
     {
         $this->merchantCustomerId = $merchantCustomerId;
     }
 
-    /**
-     * @return mixed
-     */
     public function getMerchantTransactionId()
     {
         return $this->merchantTransactionId;
     }
 
-    /**
-     * @param mixed $merchantTransactionId
-     */
     public function setMerchantTransactionId($merchantTransactionId): void
     {
         $this->merchantTransactionId = $merchantTransactionId;
     }
 
-    /**
-     * @return mixed
-     */
     public function getEmail()
     {
         return $this->email;
     }
 
-    /**
-     * @param mixed $email
-     */
     public function setEmail($email): void
     {
         $this->email = $email;
     }
 
-    /**
-     * @return mixed
-     */
     public function getIdentificationDocId()
     {
         return $this->identificationDocId;
     }
 
-    /**
-     * @param mixed $identificationDocId
-     */
     public function setIdentificationDocId($identificationDocId): void
     {
         $this->identificationDocId = $identificationDocId;
     }
 
-    /**
-     * @return mixed
-     */
+    public function getIdentificationDocType(): string
+    {
+        return (string) ($this->identificationDocType ?: self::identificationDocType);
+    }
+
+    public function setIdentificationDocType(string $identificationDocType): void
+    {
+        $this->identificationDocType = $identificationDocType !== '' ? $identificationDocType : self::identificationDocType;
+    }
+
     public function getPhoneNumber()
     {
         return $this->phoneNumber;
     }
 
-    /**
-     * @param mixed $phoneNumber
-     */
     public function setPhoneNumber($phoneNumber): void
     {
         $this->phoneNumber = $phoneNumber;
     }
 
-    /**
-     * @return mixed
-     */
     public function getShippingAddress()
     {
         return $this->shippingAddress;
     }
 
-    /**
-     * @param mixed $shippingAddress
-     */
     public function setShippingAddress($shippingAddress): void
     {
         $this->shippingAddress = $shippingAddress;
     }
 
-	  /**
-     * @return mixed
-     */
+    public function getShippingCity(): string
+    {
+        return (string) ($this->shippingCity ?? '');
+    }
+
+    public function setShippingCity(?string $shippingCity): void
+    {
+        $this->shippingCity = (string) ($shippingCity ?? '');
+    }
+
+    public function getShippingPostCode(): string
+    {
+        return (string) ($this->shippingPostCode ?: '000000');
+    }
+
+    public function setShippingPostCode(?string $shippingPostCode): void
+    {
+        $this->shippingPostCode = ($shippingPostCode !== null && $shippingPostCode !== '') ? $shippingPostCode : '000000';
+    }
+
     public function getBillingAddress()
     {
         return $this->billingAddress;
     }
 
-  /**
-     * @param mixed $billingCountry
-     */
-    public function setBillingCountry($billingCountry): void
-    {
-        $this->billingCountry = $billingCountry;
-    }
-
-	  /**
-     * @return mixed
-     */
-    public function getBillingCountry()
-    {
-        return $this->billingCountry;
-    }
-	
-	 /**
-     * @param mixed $billingPostCode
-     */
-    public function setBillingPostCode($billingPostCode): void
-    {
-        $this->billingPostCode = $billingPostCode;
-    }
-
-	  /**
-     * @return mixed
-     */
-    public function getBillingPostCode()
-    {
-        return $this->billingPostCode;
-    }
-	
-	
-	
-    /**
-     * @param mixed $shippingAddress
-     */
     public function setBillingAddress($billingAddress): void
     {
         $this->billingAddress = $billingAddress;
     }
 
+    public function getBillingCity(): string
+    {
+        return (string) ($this->billingCity ?? '');
+    }
 
-    /**
-     * @return mixed
-     */
+    public function setBillingCity(?string $billingCity): void
+    {
+        $this->billingCity = (string) ($billingCity ?? '');
+    }
+
+    public function setBillingCountry($billingCountry): void
+    {
+        $this->billingCountry = $billingCountry;
+    }
+
+    public function getBillingCountry()
+    {
+        return $this->billingCountry;
+    }
+
+    public function setBillingPostCode($billingPostCode): void
+    {
+        $this->billingPostCode = $billingPostCode;
+    }
+
+    public function getBillingPostCode()
+    {
+        return $this->billingPostCode;
+    }
+
     public function getCountry()
     {
         return $this->country;
     }
 
-    /**
-     * @param mixed $country
-     */
     public function setCountry($country): void
     {
         $this->country = $country;
     }
-
-
 }

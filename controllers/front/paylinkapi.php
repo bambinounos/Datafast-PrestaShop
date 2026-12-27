@@ -167,6 +167,8 @@ class datafastPaylinkapiModuleFrontController extends ModuleFrontController
         $payerEmail = trim((string) Tools::getValue('payer_email', $jsonData['payer_email'] ?? ''));
         $payerDni = trim((string) Tools::getValue('payer_dni', $jsonData['payer_dni'] ?? ''));
         $payerPhone = trim((string) Tools::getValue('payer_phone', $jsonData['payer_phone'] ?? ''));
+        $payerCountry = strtoupper(substr(trim((string) Tools::getValue('payer_country', $jsonData['payer_country'] ?? 'EC')), 0, 2)) ?: 'EC';
+        $payerCity = trim((string) Tools::getValue('payer_city', $jsonData['payer_city'] ?? ''));
         $expiryDays = (int) Tools::getValue('expiry_days', $jsonData['expiry_days'] ?? 0);
 
         // Desglose de IVA
@@ -198,6 +200,9 @@ class datafastPaylinkapiModuleFrontController extends ModuleFrontController
             'payer_email' => $payerEmail !== '' ? $payerEmail : null,
             'payer_dni' => $payerDni !== '' ? $payerDni : null,
             'payer_phone' => $payerPhone !== '' ? $payerPhone : null,
+            'payer_country' => $payerCountry,
+            'payer_doc_type' => $payerCountry === 'EC' ? 'IDCARD' : 'PASSPORT',
+            'payer_city' => $payerCity !== '' ? $payerCity : null,
         ];
 
         if ($expiryDays > 0) {
@@ -278,6 +283,7 @@ class datafastPaylinkapiModuleFrontController extends ModuleFrontController
             'reference' => $link['reference'] ?? '',
             'payer_name' => $link['payer_name'] ?? '',
             'payer_email' => $link['payer_email'] ?? '',
+            'payer_country' => $link['payer_country'] ?? 'EC',
             'id_order' => !empty($link['id_order']) ? (int) $link['id_order'] : null,
             'id_transaction' => $link['id_transaction'] ?? '',
             'paid_at' => $link['paid_at'] ?? null,

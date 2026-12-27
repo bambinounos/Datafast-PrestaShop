@@ -10,22 +10,28 @@ use datafast\payment\model\CartInfo;
 use datafast\payment\model\DatafastRequest;
 use datafast\payment\model\ProductInfo;
 use datafast\payment\PaymentService;
+use datafast\payment\PayerNormalizer;
 use datafast\payment\datafast\payment\Config; 
+use datafast\payment\datafast\payment\model\Message;
 use datafast\payment\datafast\payment\model\Payment;
 use datafast\payment\model\Environment;
+use datafast\payment\model\DatafastCardWallet;
 use datafast\payment\model\DatafastPaymentLink;
 
 include_once __DIR__ . '/src/classes/datafast/payment/model/Constants.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/Environment.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/Amount.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/CardBrands.php';
+include_once __DIR__ . '/src/classes/datafast/payment/model/Message.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/Payment.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/ProductInfo.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/CartInfo.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/CustomerInfo.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/DatafastRequest.php';
+include_once __DIR__ . '/src/classes/datafast/payment/model/DatafastCardWallet.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/DatafastPaymentLink.php';
 include_once __DIR__ . '/src/classes/datafast/payment/model/DatafastInstallments.php';
+include_once __DIR__ . '/src/classes/datafast/payment/PayerNormalizer.php';
 include_once __DIR__ . '/src/classes/datafast/payment/PaymentService.php';
 include_once __DIR__ . '/src/classes/datafast/payment/datafastDB.php';
 include_once __DIR__ . '/src/classes/datafast/payment/Config.php';
@@ -46,11 +52,11 @@ class datafast extends PaymentModule
     {
         $this->name = 'datafast';
         $this->tab = 'payments_gateways';
-        $this->version = '2.7.4';
+        $this->version = '2.8.0';
         $this->author = 'Datafast';
         $this->need_instance = 0;
         $this->is_configurable = 1;
-        $this->controllers = ['result', 'error', 'ajaxcall', 'ajaxtest', 'paylink', 'paylinkresult', 'paylinkapi'];
+        $this->controllers = ['result', 'error', 'ajaxcall', 'ajaxcheckout', 'ajaxtest', 'paylink', 'paylinkresult', 'paylinkapi'];
 
         $this->ps_versions_compliancy = ['min' => '1.7.6.0', 'max' => _PS_VERSION_];
 
@@ -234,6 +240,9 @@ class datafast extends PaymentModule
             return false;
         }
 
+        DatafastCardWallet::ensureSchema();
+        DatafastPaymentLink::ensureSchemaColumns();
+
 
         if (parent::install()
             && $this->registerHook('paymentOptions')
@@ -293,22 +302,22 @@ class datafast extends PaymentModule
             `cart_id` INTEGER(11) DEFAULT NULL,
             `customer_id` VARCHAR (100) DEFAULT NULL,          
             `checkout_id` VARCHAR (100) DEFAULT NULL,
-            `result_description` VARCHAR (100) DEFAULT NULL,
+            `result_description` TEXT DEFAULT NULL,
             `transaction_id` VARCHAR (100) DEFAULT NULL,
             `payment_type` VARCHAR (100) DEFAULT NULL,
             `payment_brand` VARCHAR (100) DEFAULT NULL,
             `amount` FLOAT(11) DEFAULT NULL,
             `merchant_transactionId` VARCHAR (100) DEFAULT NULL,
             `result_code` VARCHAR (100) DEFAULT NULL,
-            `extended_description` VARCHAR (100) DEFAULT NULL,
-            `acquirer_response` VARCHAR (5) DEFAULT NULL,
-            `auth_code` VARCHAR (20) DEFAULT NULL,
-            `response` VARCHAR (5) DEFAULT NULL,
-            `acquirer_code` VARCHAR (20) DEFAULT NULL,
-            `batch_no` VARCHAR (20) DEFAULT NULL,
+            `extended_description` TEXT DEFAULT NULL,
+            `acquirer_response` VARCHAR (64) DEFAULT NULL,
+            `auth_code` VARCHAR (64) DEFAULT NULL,
+            `response` VARCHAR (64) DEFAULT NULL,
+            `acquirer_code` VARCHAR (64) DEFAULT NULL,
+            `batch_no` VARCHAR (64) DEFAULT NULL,
             `interest` FLOAT(11) DEFAULT NULL,
             `total_amount` FLOAT(11) DEFAULT NULL,
-            `reference_no` VARCHAR (20) DEFAULT NULL,
+            `reference_no` VARCHAR (64) DEFAULT NULL,
             `bin` VARCHAR (20) DEFAULT NULL,
             `last_4_Digits` VARCHAR (4) DEFAULT NULL,
             `email` VARCHAR (200) DEFAULT NULL,
@@ -484,8 +493,10 @@ class datafast extends PaymentModule
     public function getContent()
     {
         $this->ensureHooksRegistered();
-        // Garantiza la tabla de links de pago en instalaciones existentes (idempotente)
+        // Garantiza la tabla de links de pago y columnas de billetera multi-tarjeta en instalaciones existentes (idempotente)
         $this->createTablePaymentLinks();
+        DatafastCardWallet::ensureSchema();
+        DatafastPaymentLink::ensureSchemaColumns();
 
         /**
          * If values have been submitted in the form, process.
@@ -639,9 +650,11 @@ class datafast extends PaymentModule
                 $transaction_id = $transactions[0]['transaction_id'] ?? '';
                 $response = $transactions[0]['response'] ?? '';
                 $acquirer_response = $transactions[0]['acquirer_response'] ?? '';
+                $request_json = $transactions[0]['request_json'] ?? '';
                 $response_json = $transactions[0]['response_json'] ?? '';
                 $status = $transactions[0]['status'] ?? '';
-                $status_name = $transactions[0]['status_name'] ?? ''; 
+                $status_name = $transactions[0]['status_name'] ?? '';
+                $admin_diagnostic = Message::getAdminDiagnostic((string) $result_code, (string) $response_json);
             if (Tools::isSubmit('refundDatafast'))
             {
  
@@ -780,7 +793,9 @@ class datafast extends PaymentModule
                 'payment_type' => $payment_type,
                 'response' => $response,
                 'acquirer_response' => $acquirer_response,
+                'request_json' => $request_json,
                 'response_json' => $response_json,
+                'admin_diagnostic' => $admin_diagnostic,
                 'href_return' => $href_return,
                 'href_refund' => $href_refund,
                 'status' => $status,
@@ -1295,9 +1310,9 @@ class datafast extends PaymentModule
 
         if (Currency::getDefaultCurrency()->iso_code == 'USD') {
             return $helper->generateForm(array($this->getConfigForm(),$this->getConfigFormInstallments(),$this->getTransactionsForm()));
-        } else {
-            exit;
         }
+
+        return $this->displayError('La moneda predeterminada de la tienda debe ser USD para configurar Datafast.');
 
     }
 
@@ -2056,56 +2071,66 @@ class datafast extends PaymentModule
 
     public function hookPaymentReturn($params)
     {
-        if ($this->active == false) {
-            return;
-        }
+        try {
+            if ($this->active == false || !isset($params['order']) || !Validate::isLoadedObject($params['order'])) {
+                return '';
+            }
 
-        $order = $params['order'];
+            $order = $params['order'];
 
-        // Default values para evitar ErrorException en Smarty strict mode
-        $templateVars = array(
-            'this_path' => $this->getPath(),
-            'status' => 'error',
-            'shop_name' => $this->context->shop->name,
-            'datafastBrand' => '',
-            'datafastAmount' => '',
-            'datafastAuth' => '',
-            'datafastCardHolder' => '',
-            'datafastExtendedDescripcion' => '',
-            'message' => '',
-        );
-
-        $currentState = $order->getCurrentOrderState();
-        if ($currentState && $currentState->id != Configuration::get('PS_OS_ERROR')) {
-
-            $cookie = Context::getContext()->cookie;
-            $datafastBrand = isset($cookie->datafastBrand) ? $cookie->datafastBrand : '';
-            $datafastAmount = isset($cookie->datafastAmount) ? $cookie->datafastAmount : '';
-            $datafastAuth = isset($cookie->datafastAuth) ? $cookie->datafastAuth : '';
-            $datafastCardHolder = isset($cookie->datafastCardHolder) ? $cookie->datafastCardHolder : '';
-            $datafastExtendedDescripcion = isset($cookie->datafastExtendedDescripcion) ? $cookie->datafastExtendedDescripcion : '';
-
-            $status_map = array(
-                (int)Configuration::get('PS_OS_PAYMENT') => 'ok',
-                (int)Configuration::get('PS_OS_OUTOFSTOCK') => 'ok',
-                (int)Configuration::get('PS_OS_OUTOFSTOCK_PAID') => 'ok',
-                (int)Configuration::get('PS_OS_CANCELED') => 'cancel',
+            // Default values para evitar ErrorException en Smarty strict mode
+            $templateVars = array(
+                'this_path' => $this->getPath(),
+                'status' => 'error',
+                'shop_name' => $this->context->shop->name,
+                'datafastBrand' => '',
+                'datafastAmount' => '',
+                'datafastAuth' => '',
+                'datafastCardHolder' => '',
+                'datafastExtendedDescripcion' => '',
+                'message' => '',
             );
 
-            $status = isset($status_map[$order->getCurrentState()]) ? $status_map[$order->getCurrentState()] : 'error';
+            $currentState = $order->getCurrentOrderState();
+            if ($currentState && $currentState->id != Configuration::get('PS_OS_ERROR')) {
+                $cookie = Context::getContext()->cookie;
+                $datafastBrand = isset($cookie->datafastBrand) ? $cookie->datafastBrand : '';
+                $datafastAmount = isset($cookie->datafastAmount) ? $cookie->datafastAmount : '';
+                $datafastAuth = isset($cookie->datafastAuth) ? $cookie->datafastAuth : '';
+                $datafastCardHolder = isset($cookie->datafastCardHolder) ? $cookie->datafastCardHolder : '';
+                $datafastExtendedDescripcion = isset($cookie->datafastExtendedDescripcion) ? $cookie->datafastExtendedDescripcion : '';
 
-            $templateVars['status'] = $status;
-            $templateVars['datafastBrand'] = $datafastBrand;
-            $templateVars['datafastAmount'] = $datafastAmount;
-            $templateVars['datafastAuth'] = $datafastAuth;
-            $templateVars['datafastCardHolder'] = $datafastCardHolder;
-            $templateVars['datafastExtendedDescripcion'] = $datafastExtendedDescripcion;
-            $templateVars['message'] = $datafastExtendedDescripcion;
+                $status_map = array(
+                    (int) Configuration::get('PS_OS_PAYMENT') => 'ok',
+                    (int) Configuration::get('PS_OS_OUTOFSTOCK') => 'ok',
+                    (int) Configuration::get('PS_OS_OUTOFSTOCK_PAID') => 'ok',
+                    (int) Configuration::get('PS_OS_CANCELED') => 'cancel',
+                );
+
+                $status = isset($status_map[$order->getCurrentState()]) ? $status_map[$order->getCurrentState()] : 'ok';
+
+                $templateVars['status'] = $status;
+                $templateVars['datafastBrand'] = $datafastBrand;
+                $templateVars['datafastAmount'] = $datafastAmount;
+                $templateVars['datafastAuth'] = $datafastAuth;
+                $templateVars['datafastCardHolder'] = $datafastCardHolder;
+                $templateVars['datafastExtendedDescripcion'] = $datafastExtendedDescripcion;
+                $templateVars['message'] = $datafastExtendedDescripcion;
+            }
+
+            $this->context->smarty->assign($templateVars);
+
+            return $this->fetch('module:datafast/views/templates/hook/confirmation.tpl');
+        } catch (\Throwable $e) {
+            PrestaShopLogger::addLog('[Datafast] hookPaymentReturn error: ' . $e->getMessage(), 3);
+
+            return '';
         }
+    }
 
-        $this->context->smarty->assign($templateVars);
-
-        return $this->fetch('module:datafast/views/templates/hook/confirmation.tpl');
+    public function hookActionOrderStatusUpdate($params)
+    {
+        // Hook registrado por compatibilidad de ciclo de orden; reservado para sincronizaciones futuras.
     }
 
    
@@ -2153,6 +2178,7 @@ class datafast extends PaymentModule
                                             WHEN 1 THEN     \'Procesado\'
                                             WHEN 2 THEN     \'Reversado\'
                          END                            AS status_name  
+                        , trx.request_json              AS request_json
                         , trx.response_json             AS response_json');
         $dbquery->from( 'datafast_transactions', 'trx');
 
@@ -2205,108 +2231,97 @@ class datafast extends PaymentModule
     public function hookPaymentOptions($params)
     {
         try {
-            $payment = new Payment();
-
-            $request = $this->getDatafastRequest();
-
-            $productInfo[] = $this->getProductInfo();
-            $customerInfo = $this->getCustomerInfo();
-
-            $registrations = $this->getCustomerRegistrations();
-            $cartInfo = $this->getCartInfo();
-            $amount = $this->getAmount();
-
-            $payment->setCartInfo($cartInfo);
-            $payment->setProductInfo($productInfo);
-            $payment->setCustomerInfo($customerInfo);
-            $payment->setRegistrations($registrations);
-            $payment->setAmount($amount);
-            $payment->setRequest($request);
-
-            $paymentService = new PaymentService();
-
-            $checkOutId = $paymentService->requestCheckoutId($payment);
-
-            if (empty($checkOutId)) {
+            if (!$this->active || !$this->checkCurrency($this->context->cart)) {
                 return [];
             }
 
-            $checkScript = $request->getCheckoutScript() . $checkOutId;
-
-            $action = $this->context->link->getModuleLink($this->name, 'result', array('datafastId' => $checkOutId), true);
-
-            $this->smarty->assign('action', $action);
-            $this->smarty->assign('checkScript', $checkScript);
-            $this->smarty->assign('checkOutId', $checkOutId);
-
-            if ($this->context->customer->isLogged())
-            {
-			    $this->smarty->assign('customertoken', Configuration::get('DATAFAST_CUSTOMERTOKEN', null));
-            }
-            else
-            {
-                $this->smarty->assign('customertoken', 'false');
+            $cart = $this->context->cart;
+            if (!$cart || !$cart->id || (float) $cart->getOrderTotal(true, Cart::BOTH) <= 0) {
+                return [];
             }
 
-			if (Configuration::get('DATAFAST_STYLE',null) == "1")
-			{
-				$style="card";
-			}
-			else
-			{
-				$style="plain";
-			}
+            DatafastCardWallet::ensureSchema();
 
-            if (Configuration::get('DATAFAST_CVV',null) == "1")
-			{
-				$requirecvv="true";
-			}
-			else
-			{
-				$requirecvv="false";
-			}
+            $isLogged = $this->context->customer && $this->context->customer->isLogged();
+            $customerId = $isLogged ? (int) $this->context->customer->id : 0;
+            $tokenizationEnabled = $isLogged && ((string) Configuration::get('DATAFAST_CUSTOMERTOKEN', null) === '1');
 
-			$this->smarty->assign('style', $style);
-            $this->smarty->assign('requirecvv', $requirecvv);
+            $savedCards = $isLogged ? DatafastCardWallet::getCustomerCardsForUi($customerId) : [];
+            $defaultPayer = $this->extractDefaultPayerFromContext();
+            $defaultValidation = PayerNormalizer::validatePayerPayload($defaultPayer);
+            $shippingInfo = $this->extractShippingInfoFromCart($cart);
 
+            $initialMode = 'account';
+            if (count($savedCards) > 0) {
+                $initialMode = 'saved_card';
+            }
+
+            $style = (Configuration::get('DATAFAST_STYLE', null) == '1') ? 'card' : 'plain';
+            $requirecvv = (Configuration::get('DATAFAST_CVV', null) == '1') ? 'true' : 'false';
 
             $arr = [];
-            $defaultTermType = '';
-            $defaultInstallments = '';
+            $defaultTermType = '00';
+            $defaultInstallments = '0';
+            $corrienteCode = '00|0';
             $termtypes = datafastInstallments::getsInstallmentsTermTypeConfiguration();
             if ($termtypes) {
-                $i=0;
+                $i = 0;
                 foreach ($termtypes as $row) {
-                    $arr[$i]['name'] =$row['name'];
-                    $arr[$i]['code'] =$row['code'];
-                    if ($i==0)
-                    {
-                        $defaultTermType =$row['codeTermType'];
-                        $defaultInstallments =$row['installments'];
+                    $arr[$i]['name'] = $row['name'];
+                    $arr[$i]['code'] = $row['code'];
+                    if ($i === 0) {
+                        $defaultTermType = $row['codeTermType'];
+                        $defaultInstallments = $row['installments'];
                     }
-                    $i++;
+                    if ((string) $row['codeTermType'] === '00') {
+                        $corrienteCode = (string) $row['code'];
+                    }
+                    ++$i;
                 }
             }
 
+            $ajaxCheckoutUrl = $this->context->link->getModuleLink($this->name, 'ajaxcheckout', [], true);
+            $ajaxDeleteCardUrl = $this->context->link->getModuleLink($this->name, 'ajaxcall', [], true);
+            $fallbackAction = $this->context->link->getModuleLink($this->name, 'result', [], true);
+            $issuingCountries = PayerNormalizer::getCardIssuingCountries((int) $this->context->language->id);
 
-            $removetoken = '';
+            $this->smarty->assign([
+                'action' => $fallbackAction,
+                'ajaxCheckoutUrl' => $ajaxCheckoutUrl,
+                'ajaxDeleteCardUrl' => $ajaxDeleteCardUrl,
+                'datafastCsrfToken' => Tools::getToken(false),
+                'customertoken' => $tokenizationEnabled ? '1' : '0',
+                'isCustomerLogged' => $isLogged,
+                'savedCards' => $savedCards,
+                'savedCardsJson' => json_encode($savedCards, JSON_UNESCAPED_UNICODE) ?: '[]',
+                'initialPayerMode' => $initialMode,
+                'defaultPayer' => $defaultPayer,
+                'defaultPayerJson' => json_encode($defaultPayer, JSON_UNESCAPED_UNICODE) ?: '{}',
+                'defaultPayerValid' => $defaultValidation['valid'],
+                'defaultPayerFirstError' => $defaultValidation['first_error'],
+                'shippingSummary' => $shippingInfo['summary'],
+                'issuingCountries' => $issuingCountries,
+                'style' => $style,
+                'requirecvv' => $requirecvv,
+                'termtypes' => $arr,
+                'defaultTermType' => $defaultTermType,
+                'defaultInstallments' => $defaultInstallments,
+                'corrienteOptionCode' => $corrienteCode,
+                'orderTotalFormatted' => number_format((float) $cart->getOrderTotal(true, Cart::BOTH), 2, '.', ''),
+            ]);
 
-            $this->smarty->assign("termtypes",$arr);
-            $this->smarty->assign("defaultTermType",$defaultTermType);
-            $this->smarty->assign("defaultInstallments",$defaultInstallments);
-            $this->smarty->assign("removetoken", $removetoken);
             $setAdditionalInformation = $this->fetch('module:datafast/views/templates/hook/datafastPayment.tpl');
 
             $newOption = new PaymentOption();
             $newOption->setModuleName($this->name)
-                ->setCallToActionText($this->trans('Pago con Datafast', array(), 'Pago con Datafast'))
-                ->setAction($action)
+                ->setCallToActionText($this->trans('Tarjeta de crédito o débito (Datafast)', [], 'Modules.Datafast.Shop'))
+                ->setAction($fallbackAction)
                 ->setAdditionalInformation($setAdditionalInformation);
 
             return [$newOption];
-
         } catch (\Throwable $e) {
             PrestaShopLogger::addLog('[Datafast] hookPaymentOptions error: ' . $e->getMessage(), 3);
+
             return [];
         }
     }
@@ -2314,93 +2329,254 @@ class datafast extends PaymentModule
     /**
      * @return DatafastRequest
      */
-    protected function getDatafastRequest(): DatafastRequest
+    public function getDatafastRequest(): DatafastRequest
     {
         $config = new Config();
         $data = [];
-		$data['DATAFAST_DEV']=Configuration::get('DATAFAST_DEV', null);
-		$data['DATAFAST_BEARER_TOKEN']=Configuration::get('DATAFAST_BEARER_TOKEN', null);
-		$data['DATAFAST_ENTITY_ID']=Configuration::get('DATAFAST_ENTITY_ID', null);
-		$data['DATAFAST_MID']=Configuration::get('DATAFAST_MID', null);
-		$data['DATAFAST_TID']=Configuration::get('DATAFAST_TID', null);
-		$data['DATAFAST_RISK']=Configuration::get('DATAFAST_RISK', null);
-        $data['DATAFAST_PROVEEDOR']=Configuration::get('DATAFAST_PROVEEDOR', null);
-        $data['DATAFAST_ECI']=Configuration::get('DATAFAST_ECI', null);
-        $data['DATAFAST_PREFIJOTRX']=Configuration::get('DATAFAST_PREFIJOTRX', null);
-		$data['DATAFAST_CUSTOMERTOKEN']=Configuration::get('DATAFAST_CUSTOMERTOKEN', null);
-        $data['DATAFAST_STYLE']=Configuration::get('DATAFAST_STYLE', null);
-        $data['DATAFAST_CVV']=Configuration::get('DATAFAST_CVV', null);
-        $data['DATAFAST_PRODULR']=Configuration::get('DATAFAST_PRODULR', null);
-        $data['DATAFAST_DEVURL']=Configuration::get('DATAFAST_DEVURL', null);
+        $data['DATAFAST_DEV'] = Configuration::get('DATAFAST_DEV', null);
+        $data['DATAFAST_BEARER_TOKEN'] = Configuration::get('DATAFAST_BEARER_TOKEN', null);
+        $data['DATAFAST_ENTITY_ID'] = Configuration::get('DATAFAST_ENTITY_ID', null);
+        $data['DATAFAST_MID'] = Configuration::get('DATAFAST_MID', null);
+        $data['DATAFAST_TID'] = Configuration::get('DATAFAST_TID', null);
+        $data['DATAFAST_RISK'] = Configuration::get('DATAFAST_RISK', null);
+        $data['DATAFAST_PROVEEDOR'] = Configuration::get('DATAFAST_PROVEEDOR', null);
+        $data['DATAFAST_ECI'] = Configuration::get('DATAFAST_ECI', null);
+        $data['DATAFAST_PREFIJOTRX'] = Configuration::get('DATAFAST_PREFIJOTRX', null);
+        $data['DATAFAST_CUSTOMERTOKEN'] = Configuration::get('DATAFAST_CUSTOMERTOKEN', null);
+        $data['DATAFAST_STYLE'] = Configuration::get('DATAFAST_STYLE', null);
+        $data['DATAFAST_CVV'] = Configuration::get('DATAFAST_CVV', null);
+        $data['DATAFAST_PRODULR'] = Configuration::get('DATAFAST_PRODULR', null);
+        $data['DATAFAST_DEVURL'] = Configuration::get('DATAFAST_DEVURL', null);
+
         return $config->getDatafastRequest($data);
+    }
+
+    /**
+     * @return ProductInfo[]
+     */
+    public function getCartProductInfo(?Cart $cart = null): array
+    {
+        $targetCart = $cart ?? $this->context->cart;
+        $products = $targetCart ? $targetCart->getProducts() : [];
+
+        $productList = [];
+        if (is_array($products)) {
+            foreach ($products as $product) {
+                $productList[] = new ProductInfo(
+                    (string) ($product['name'] ?? 'Producto'),
+                    (string) ($product['description_short'] ?? ''),
+                    (float) ($product['price_wt'] ?? 0),
+                    (int) ($product['quantity'] ?? 1)
+                );
+            }
+        }
+
+        return $productList;
     }
 
     private function getProductInfo(): array
     {
-        $products = $this->context->cart->getProducts();
-
-        $productList = [];
-        foreach ($products as $key => $product) {
-            $productInfo = new ProductInfo($product['name'], $product['description_short'], $product['price_wt'], $product['quantity']);
-            array_push($productList, $productInfo);
-        }
-        return $productList;
+        return $this->getCartProductInfo($this->context->cart);
     }
-    
+
     public function getCustomerRegistrations()
     {
         $dbquery = new DbQuery();
         $dbquery->select('dct.token AS token');
-        $dbquery->from( 'datafast_customertoken', 'dct');
-        $dbquery->where("dct.customer_id = '" . (int)$this->context->customer->id . "'");
-		$dbquery->where("dct.token <>''");
-        $customersRegistrations = Db::getInstance(_PS_USE_SQL_SLAVE_)->executeS($dbquery->build());
-        return $customersRegistrations;
+        $dbquery->from('datafast_customertoken', 'dct');
+        $dbquery->where("dct.customer_id = '" . (int) $this->context->customer->id . "'");
+        $dbquery->where("dct.status = '1'");
+        $dbquery->where("dct.token <> ''");
+
+        return Db::getInstance(_PS_USE_SQL_SLAVE_)->executeS($dbquery->build());
     }
- 
 
     /**
-     * @return CustomerInfo
+     * Extrae únicamente la información de ENTREGA del carrito de PrestaShop (shipping.*),
+     * separada por completo de los datos del titular de la tarjeta.
+     *
+     * @return array{street: string, city: string, country_iso: string, postcode: string, summary: string}
      */
-    private function getCustomerInfo(): CustomerInfo
+    public function extractShippingInfoFromCart(?Cart $cart = null): array
     {
-        $cart = $this->context->cart;
-		
-        $transactionId = $cart->id; 
-        $customerId = $this->context->customer->id;
-        $firstName = $this->context->customer->firstname;
-        $lastName = $this->context->customer->lastname;
-        $email = $this->context->customer->email;
+        $targetCart = $cart ?? $this->context->cart;
+        if (!$targetCart) {
+            return [
+                'street' => 'Entrega registrada',
+                'city' => 'Quito',
+                'country_iso' => 'EC',
+                'postcode' => '000000',
+                'summary' => 'Según datos del pedido',
+            ];
+        }
 
-        $address = new Address((int)$cart->id_address_delivery);
+        $delivery = $targetCart->id_address_delivery ? new Address((int) $targetCart->id_address_delivery) : null;
+        $invoice = $targetCart->id_address_invoice ? new Address((int) $targetCart->id_address_invoice) : null;
 
-        $customerIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-        $shippingAddress = $address->address1;
-		$shippingCountry = "EC";
-		
-		
-		$billing = new Address((int)$cart->id_address_invoice);
-		 
-		$dni = $billing->vat_number;
-        $mobile = $billing->phone;
-		$billingAddress = $billing->address1;
-		$billingCountry = "EC";
-		$billingPostCode = $billing->postcode;
-        return new CustomerInfo($firstName, "", $lastName, $customerIp, $customerId, $transactionId, $email, $dni, $mobile, $shippingAddress, $shippingCountry,$billingAddress,$billingCountry,$billingPostCode);
+        if ($targetCart->isVirtualCart() || !$delivery || !Validate::isLoadedObject($delivery)) {
+            $countryIso = ($invoice && Validate::isLoadedObject($invoice))
+                ? (Country::getIsoById((int) $invoice->id_country) ?: 'EC')
+                : 'EC';
+            $city = ($invoice && Validate::isLoadedObject($invoice) && trim((string) $invoice->city) !== '')
+                ? trim((string) $invoice->city)
+                : 'Quito';
+
+            return [
+                'street' => PayerNormalizer::normalizeStreet('Entrega digital sin envio fisico'),
+                'city' => PayerNormalizer::normalizeCity($city, $countryIso),
+                'country_iso' => PayerNormalizer::normalizeCountryIso($countryIso),
+                'postcode' => '000000',
+                'summary' => 'Producto virtual / entrega digital',
+            ];
+        }
+
+        $countryIso = PayerNormalizer::normalizeCountryIso((string) Country::getIsoById((int) $delivery->id_country), 'EC');
+        $rawStreet = trim(((string) $delivery->address1) . ' ' . ((string) $delivery->address2));
+        $rawCity = trim((string) $delivery->city);
+        $recipient = trim(((string) $delivery->firstname) . ' ' . ((string) $delivery->lastname));
+
+        $summaryParts = array_filter([
+            $recipient,
+            $rawStreet,
+            $rawCity !== '' ? ($rawCity . ' (' . $countryIso . ')') : $countryIso,
+        ]);
+
+        return [
+            'street' => PayerNormalizer::normalizeStreet($rawStreet, 'Direccion de entrega'),
+            'city' => PayerNormalizer::normalizeCity($rawCity, $countryIso),
+            'country_iso' => $countryIso,
+            'postcode' => PayerNormalizer::normalizePostcode((string) $delivery->postcode),
+            'summary' => implode(' — ', $summaryParts),
+        ];
     }
 
-        /**
+    /**
+     * Construye los datos iniciales sugeridos para la pestaña "Mi tarjeta" leyendo
+     * con respaldos completos (`dni` -> `vat_number`, `phone_mobile` -> `phone`).
+     *
+     * @return array<string, string>
+     */
+    public function extractDefaultPayerFromContext(): array
+    {
+        $cart = $this->context->cart;
+        $customer = $this->context->customer;
+
+        $invoice = ($cart && $cart->id_address_invoice) ? new Address((int) $cart->id_address_invoice) : null;
+        $delivery = ($cart && $cart->id_address_delivery) ? new Address((int) $cart->id_address_delivery) : null;
+
+        $invValid = $invoice && Validate::isLoadedObject($invoice);
+        $delValid = $delivery && Validate::isLoadedObject($delivery);
+        $custValid = $customer && Validate::isLoadedObject($customer);
+
+        $givenName = trim((string) (
+            ($invValid && $invoice->firstname !== '' ? $invoice->firstname : null)
+            ?? ($custValid && $customer->firstname !== '' ? $customer->firstname : null)
+            ?? ($delValid ? $delivery->firstname : '')
+        ));
+
+        $surname = trim((string) (
+            ($invValid && $invoice->lastname !== '' ? $invoice->lastname : null)
+            ?? ($custValid && $customer->lastname !== '' ? $customer->lastname : null)
+            ?? ($delValid ? $delivery->lastname : '')
+        ));
+
+        $docCandidates = [
+            $invValid ? trim((string) $invoice->dni) : '',
+            $invValid ? trim((string) $invoice->vat_number) : '',
+            $delValid ? trim((string) $delivery->dni) : '',
+            $delValid ? trim((string) $delivery->vat_number) : '',
+            ($custValid && isset($customer->siret)) ? trim((string) $customer->siret) : '',
+        ];
+        $docId = '';
+        foreach ($docCandidates as $cand) {
+            if ($cand !== '') {
+                $docId = $cand;
+                break;
+            }
+        }
+
+        $phoneCandidates = [
+            $invValid ? trim((string) $invoice->phone_mobile) : '',
+            $invValid ? trim((string) $invoice->phone) : '',
+            $delValid ? trim((string) $delivery->phone_mobile) : '',
+            $delValid ? trim((string) $delivery->phone) : '',
+        ];
+        $phone = '';
+        foreach ($phoneCandidates as $cand) {
+            if ($cand !== '') {
+                $phone = $cand;
+                break;
+            }
+        }
+
+        $email = $custValid ? trim((string) $customer->email) : '';
+
+        $countryIso = 'EC';
+        if ($invValid && (int) $invoice->id_country > 0) {
+            $iso = Country::getIsoById((int) $invoice->id_country);
+            if (!empty($iso)) {
+                $countryIso = PayerNormalizer::normalizeCountryIso((string) $iso, 'EC');
+            }
+        } elseif ($delValid && (int) $delivery->id_country > 0) {
+            $iso = Country::getIsoById((int) $delivery->id_country);
+            if (!empty($iso)) {
+                $countryIso = PayerNormalizer::normalizeCountryIso((string) $iso, 'EC');
+            }
+        }
+
+        $city = trim((string) (
+            ($invValid && $invoice->city !== '' ? $invoice->city : null)
+            ?? ($delValid ? $delivery->city : '')
+        ));
+
+        $street = trim((string) (
+            ($invValid && $invoice->address1 !== '' ? ($invoice->address1 . ' ' . $invoice->address2) : null)
+            ?? ($delValid ? ($delivery->address1 . ' ' . $delivery->address2) : '')
+        ));
+
+        $postcode = trim((string) (
+            ($invValid && $invoice->postcode !== '' ? $invoice->postcode : null)
+            ?? ($delValid && $delivery->postcode !== '' ? $delivery->postcode : '000000')
+        ));
+
+        $docType = ($countryIso !== 'EC' || preg_match('/[A-Za-z]/', $docId))
+            ? PayerNormalizer::DOC_TYPE_PASSPORT
+            : PayerNormalizer::DOC_TYPE_IDCARD;
+
+        return [
+            'given_name' => $givenName,
+            'surname' => $surname,
+            'billing_country' => $countryIso,
+            'doc_type' => $docType,
+            'doc_id' => $docId,
+            'email' => $email,
+            'phone' => $phone,
+            'billing_city' => $city,
+            'billing_street' => $street,
+            'billing_postcode' => $postcode !== '' ? $postcode : '000000',
+        ];
+    }
+
+    /**
      * @return CartInfo
      */
     private function getCartInfo(): CartInfo
     {
         $cart = $this->context->cart;
-        $cart_id =  $cart->id; //$cart->cartId;
+        $cart_id = $cart->id;
 
-        
         return new CartInfo($cart_id);
     }
 
+    /**
+     * @return Amount
+     */
+    public function getCartAmount(?Cart $cart = null): Amount
+    {
+        $this->context->cart = $cart ?? $this->context->cart;
+
+        return $this->getAmount();
+    }
 
     /**
      * @return Amount

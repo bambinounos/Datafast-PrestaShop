@@ -12,13 +12,14 @@ Módulo de pagos de **Datafast** para PrestaShop. Permite procesar pagos con tar
 
 ## Funcionalidades
 
-- Pago con tarjeta de crédito y débito (Visa, Mastercard, American Express, Diners Club, Discover)
-- Tokenización de tarjetas para pagos recurrentes
+- Pago con tarjeta de crédito y débito (Visa, Mastercard, American Express, Diners Club, Discover, Alia)
+- **Separación total entre Envío y Titular de la Tarjeta (estilo Amazon)**: permite pagar con tarjetas propias, de un familiar/cónyuge, corporativas o emitidas en el exterior sin modificar la cuenta ni la dirección de entrega del pedido en PrestaShop
+- **Billetera segura multi-tarjeta (PCI-DSS)**: guarda múltiples tarjetas tokenizadas por cliente conservando el perfil de verificación bancaria de cada titular
+- **Soporte para tarjetas internacionales** (Colombia, Perú, EE. UU., Europa, etc.) en Checkout y Links de Pago, con selección automática de pasaporte/documento exterior y crédito corriente
 - Tipos de crédito configurables (corriente, diferido con/sin interés, diferido plus)
-- Reembolsos desde el backoffice
+- Reembolsos desde el backoffice y diagnóstico técnico de rechazos de MID / RedShield / 3D Secure 2.x
 - Ambientes de prueba y producción
-- Recuperación de transacciones
-- Panel de transacciones en el backoffice
+- Recuperación de transacciones y panel de auditoría en el backoffice
 - **Links de pago** — cobra sin datáfono: genera un enlace, envíalo por WhatsApp/Telegram y el cliente paga **sin registrarse** en la tienda
 
 ## Instalación
@@ -66,6 +67,19 @@ El módulo incluye un endpoint REST (`paylinkapi`) y sistema de webhooks para in
 - **Configuración en Backoffice:** En *Módulos → Datafast → Links de Pago*, copie la **URL Endpoint API** y la **Clave Secreta API**, y pegue la **URL de Webhook de Dolibarr**.
 
 ## Changelog
+
+### v2.8.0 (2026-12-26)
+Separación profesional Envío vs. Pago, Billetera Multi-Tarjeta (estilo Amazon) y Soporte Internacional (Colombia / Exterior):
+- **Zona de pago desacoplada del envío (`ajaxcheckout` + `datafastPayment.tpl`):** El cliente puede pagar con su tarjeta, editar al vuelo su correo/celular/cédula registrados en el banco o elegir la pestaña *"Tarjeta de familiar / empresa / exterior"* sin alterar su cuenta ni la dirección de entrega en PrestaShop.
+- **Carga instantánea sin bloqueo en Checkout:** `hookPaymentOptions()` ya no realiza llamadas cURL bloqueantes ni oculta silenciosamente Datafast cuando a la dirección de PrestaShop le falta cédula o celular.
+- **Billetera segura de múltiples tarjetas (`DatafastCardWallet`):** Permite guardar varias tarjetas tokenizadas (propias o de familiares/empresa), recordando los metadatos bancarios de cada titular y verificando estrictamente la propiedad (`customer_id` + CSRF) al pagar o eliminar.
+- **Soporte para tarjetas internacionales (Checkout y Links de Pago):** Selector de país de emisión de la tarjeta (Ecuador, Colombia, Perú, EE. UU., etc.), soporte automático de `PASSPORT` / documentos extranjeros (6 a 20 caracteres ajustados al estándar Dataweb Fase 2), recorte automático de RUC de 13 a 10 caracteres, bloqueo preventivo de Consumidor Final (`9999999999`) y fijación automática de Crédito Corriente (`00`) en tarjetas del exterior.
+- **Corrección crítica de payload Datafast (`PaymentService`):** Corregida la inversión entre `billing.street1` y `shipping.street1`, añadidos `billing.city`, `shipping.city`, `shipping.postcode`, `identificationDocType` dinámico y detección de IP pública real detrás de Cloudflare/proxies.
+- **Recuperación amigable ante rechazos y blindaje total anti-página-en-blanco (WSOD):**
+  - Migración de todas las vistas públicas (`error.tpl`, `paylink.tpl`, `paylinkSuccess.tpl`) a la herencia estándar `{extends file='page.tpl'}` compatible con cualquier tema de PrestaShop 1.7, 8 y 9, más renderizador HTML autónomo de emergencia en `display()` en caso de fallos de compilación Smarty del tema.
+  - Recuperación automática del carrito tras saltos cross-site de **3D Secure** (cuando el navegador bloquea cookies `SameSite`), idempotencia ante recargas (`Order::getIdByCartId`) y protección contra dobles cobros si falla el servidor SMTP o un hook externo después de aprobarse el pago.
+  - Ampliación automática de columnas `TEXT` / `VARCHAR(64)` en `ps_datafast_transactions` para evitar rechazos SQL en servidores con MySQL estricto (`STRICT_TRANS_TABLES`).
+  - Soporte de códigos 3DS 2.x (`100.390.116`, `100.380.401/501`), sugerencias prácticas para el comprador y diagnóstico técnico de permisos del MID / RedShield en el Backoffice.
 
 ### v2.7.4 (2026-08-20)
 Configuración visual de Webhook de Dolibarr / ERP:
